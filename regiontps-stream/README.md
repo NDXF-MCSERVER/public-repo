@@ -1,0 +1,23 @@
+# Folia RegionTPS Sub-plugin Stream RCON 
+
+Current test only in folia for minecraft 26.2.
+
+Required: Kite-1.7.1 or above
+
+Usage: put into $serverbase/plugins/Kite/scripts/regiontps-stream and restart your server, then it will create a config file.
+
+Stop your server and edit config, then start your server to use.
+
+A debug client included, only works on linux, use `./debugclient.py -p password`  with default 127.0.0.1:25585
+
+**Requires an additional TCP port (configured in the config file) to enable stream debug.**
+
+----
+
+License
+
+Zero-Clause BSD
+
+Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED “AS IS” AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
