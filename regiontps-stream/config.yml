@@ -1,0 +1,8 @@
+enabled: true
+host: "127.0.0.1"
+port: 25585
+password: "YOURPASSWORD"
+exclusive-command: "regiontps-stream-ctl"
+sample-interval-ms: 500
+heartbeat-interval-ms: 2000
+max-missed-heartbeats: 5
