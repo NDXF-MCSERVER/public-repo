@@ -1,5 +1,7 @@
 # Folia RegionTPS Sub-plugin Stream RCON 
 
+**YOU MUST INSTALL REGIONTPS PLUGIN FIRST, GO BACK PARENT DIR AND SEE REGIONTPS**
+
 Current test only in folia for minecraft 26.2.
 
 Required: Kite-1.7.1 or above
