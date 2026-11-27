@@ -9,3 +9,12 @@ Use *-SRC.zip if you want to get source code.
 Refer to README.md in per dir to view detail.
 
 > **Disclaimer:** Read-only release mirror. Provided "as is" without warranty or technical support.
+
+## List
+-----
+
+- regiontps: plugin FoliaRegionTPSExport, a tool allow you to see folia regions, per region tps/players/entities and othes
+- regiontps-stream: kite.kts script regiontps-stream, sub plugin of regiontps, allow you to see folia per region stat and detail snapshot with a python TUI client
+- threadaffinity: plugin threadaffinity, use java FFM to pin thread affinity, support thread regex, cpu pin or pool
+- worldsinv: plugin worldsinv, complete new from folia 26.2 own by us, no old code from legacy upstream, allow you to split inventory/gamemode/spawnpoint by world group
+- sysctl: a sysctl config, to allow player connect to server in weak network 
