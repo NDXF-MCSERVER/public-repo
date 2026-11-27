@@ -2,7 +2,7 @@
 
 A Plugin allow you to view all region TPS in folia 
 
-Source in NAME-src.zip with NAME.jar, no git repo published
+Source in NAME.zip with NAME.jar, no git repo published
 
 **Sometimes we may forget to upload source code package, decompile the plugin jar instead**
 
