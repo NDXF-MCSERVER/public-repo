@@ -20,3 +20,7 @@ Refer to README.md in per dir to view detail.
 - threadaffinity: plugin threadaffinity, use java FFM to pin thread affinity, support thread regex, cpu pin or pool
 - worldsinv: plugin worldsinv, complete new from folia 26.2 own by us, no old code from legacy upstream, allow you to split inventory/gamemode/spawnpoint by world group
 - sysctl: a sysctl config, to allow player connect to server in weak network 
+
+## Folia region
+
+![2](region.png)
