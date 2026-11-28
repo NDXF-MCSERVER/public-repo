@@ -6,13 +6,21 @@ Current test only in folia for minecraft 26.2.
 
 Required: Kite-1.7.1 or above
 
-Usage: put into $serverbase/plugins/Kite/scripts/regiontps-stream and restart your server, then it will create a config file.
+## Usage: 
+
+Put  main.kite.kts and config.yml into $serverbase/plugins/Kite/scripts/regiontps-stream and restart your server, then it will create a config file.
 
 Stop your server and edit config, then start your server to use.
 
-A debug client included, only works on linux, use `./debugclient.py -p password`  with default 127.0.0.1:25585
+A debug client python script included, only works on linux, use `./debugclient.py -p password`  with default 127.0.0.1:25585
 
 **Requires an additional TCP port (configured in the config file) to enable stream debug.**
+
+
+----
+## How to use debug tool
+
+
 
 ----
 
