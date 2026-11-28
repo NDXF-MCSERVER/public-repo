@@ -40,7 +40,6 @@ class ExtendedRconClient:
 
     def connect(self) -> None:
         s = socket.create_connection((self.host, self.port), timeout=5.0)
-        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.sock = s
         self._send_packet(1, TYPE_AUTH, self.password)
         req_id, pkt_type, _ = self._recv_packet()
@@ -61,25 +60,34 @@ class ExtendedRconClient:
             if self.sock:
                 self.sock.sendall(header + payload)
 
-    def _recv_exact(self, num_bytes: int) -> bytes:
+    def _fill_buffer(self, min_bytes: int) -> None:
         assert self.sock is not None
-        buf = bytearray()
-        while len(buf) < num_bytes:
-            chunk = self.sock.recv(num_bytes - len(buf))
+        if not hasattr(self, "_rx_buf"):
+            self._rx_buf = bytearray()
+        while len(self._rx_buf) < min_bytes:
+            chunk = self.sock.recv(32768)
             if not chunk:
                 raise ConnectionError("Server closed connection (EOF)")
-            buf.extend(chunk)
-        return bytes(buf)
+            self._rx_buf.extend(chunk)
 
     def _recv_packet(self):
-        raw_len = self._recv_exact(4)
-        (length,) = struct.unpack("<i", raw_len)
-        if length < 10 or length > 10 * 1024 * 1024:
+        self._fill_buffer(4)
+        (length,) = struct.unpack_from("<i", self._rx_buf, 0)
+        if length < 10 or length > 16 * 1024 * 1024:
             raise ValueError(f"Invalid packet length: {length}")
-        body = self._recv_exact(length)
-        req_id, pkt_type = struct.unpack("<ii", body[:8])
-        payload = body[8:-2].decode("utf-8", errors="replace")
+        total = 4 + length
+        self._fill_buffer(total)
+        req_id, pkt_type = struct.unpack_from("<ii", self._rx_buf, 4)
+        payload = bytes(self._rx_buf[12 : total - 2]).decode("utf-8", errors="replace")
+        del self._rx_buf[:total]
         return req_id, pkt_type, payload
+
+    def _has_complete_frame(self) -> bool:
+        buf = getattr(self, "_stream_buf", None)
+        if not buf or len(buf) < 4:
+            return False
+        (length,) = struct.unpack_from("<i", buf, 0)
+        return len(buf) >= 4 + length
 
     def _recv_loop(self) -> None:
         try:
@@ -90,7 +98,16 @@ class ExtendedRconClient:
                 elif pkt_type == TYPE_EXT_STREAM_DATA:
                     data = json.loads(payload)
                     with self.state_lock:
-                        self.latest_snapshot = data
+                        if req_id == 0:
+                            old_cd = self.latest_snapshot.get("chunks_detail")
+                            if old_cd and "chunks_detail" not in data:
+                                data["chunks_detail"] = old_cd
+                            self.latest_snapshot = data
+                        elif req_id == 1:
+                            self.latest_snapshot["chunks_detail"] = data.get("chunks_detail", [])
+                        elif req_id >= 2:
+                            cur_cd = self.latest_snapshot.setdefault("chunks_detail", [])
+                            cur_cd.extend(data.get("chunks_detail", []))
                 elif pkt_type == TYPE_RESPONSE:
                     with self.state_lock:
                         if req_id == 88888:
@@ -165,7 +182,7 @@ class FoliaHtopTUI:
         self.chunk_sort_rev = True
         self.chunk_hdr_zones = []
         self.client = client
-        self.view_mode = "REGION"
+        self.view_mode = "REGION"; self.client.latest_snapshot.pop("chunks_detail", None)
         self.selected_idx = 0
         self.scroll_offset = 0
         self.detail_scroll = 0
@@ -660,6 +677,7 @@ class FoliaHtopTUI:
         for idx_iter, item in enumerate(raw_cd):
             if isinstance(item, list) and len(item) >= 8:
                 cx, cz, y, tc, ent, tile, score, top = get_8(item)
+                cx, cz, y, ent, tile, score = int(cx), int(cz), int(y), int(ent), int(tile), int(score)
                 d = {
                     "cx": cx, "cz": cz,
                     "bx": (cx << 4) + 8, "bz": (cz << 4) + 8,
@@ -936,9 +954,7 @@ class FoliaHtopTUI:
             self.last_query_rids = {int(x) for x in snap.get("query_rids", [])}
             self.last_query_err = str(snap.get("query_err", ""))
             self._track_topology(snap)
-            if self.query_term and (time.time() - self.query_last_ts) >= 1.0:
-                self.query_last_ts = time.time()
-                self.client.run_silent_query(self.query_term)
+            pass
             top_y = self._render_header(stdscr, g, connected, err, w)
 
             if self.show_help:
@@ -1177,7 +1193,7 @@ class FoliaHtopTUI:
                         self.show_help = False
                         continue
                     if self.view_mode == "DETAIL":
-                        self.view_mode = "REGION"
+                        self.view_mode = "REGION"; self.client.latest_snapshot.pop("chunks_detail", None)
                         self.client.set_stream_mode("NONE", -1, self.map_zoom, self.query_term)
                         continue
                     if self.query_term or self.search_term or self.filter_term:
@@ -1286,7 +1302,7 @@ class FoliaHtopTUI:
                 cd_list = []
                 for idx_iter, item in enumerate(raw_cd):
                     if isinstance(item, list) and len(item) >= 3:
-                        cx, cz, y, tc, ent, tile, score = itemgetter(0, 1, 2, 3, 4, 5, 6)(item)
+                        cx, cz, y, tc, ent, tile, score = itemgetter(0, 1, 2, 3, 4, 5, 6)(item); cx, cz, y, ent, tile, score = int(cx), int(cz), int(y), int(ent), int(tile), int(score)
                         cd_list.append({"cx": cx, "cz": cz, "bx": (cx << 4) + 8, "y": y, "bz": (cz << 4) + 8, "t": tc, "ent": ent, "tile": tile, "score": score})
                     elif isinstance(item, dict):
                         cd_list.append(item)
@@ -1337,7 +1353,7 @@ class FoliaHtopTUI:
                 t_list = []
                 for item in raw_cd:
                     if isinstance(item, list) and len(item) >= 7:
-                        cx, cz, y, tc, ent, tile, score = itemgetter(0, 1, 2, 3, 4, 5, 6)(item)
+                        cx, cz, y, tc, ent, tile, score = itemgetter(0, 1, 2, 3, 4, 5, 6)(item); cx, cz, y, ent, tile, score = int(cx), int(cz), int(y), int(ent), int(tile), int(score)
                         t_list.append({"cx": cx, "cz": cz, "bx": (cx << 4) + 8, "y": y, "bz": (cz << 4) + 8, "t": tc, "ent": ent, "tile": tile, "score": score})
                     elif isinstance(item, dict):
                         t_list.append(item)
@@ -1372,7 +1388,7 @@ class FoliaHtopTUI:
                     curses.reset_prog_mode()
                     stdscr.refresh()
             elif ch == curses.KEY_F8 and self.view_mode == "DETAIL":
-                self.view_mode = "REGION"
+                self.view_mode = "REGION"; self.client.latest_snapshot.pop("chunks_detail", None)
                 self.client.set_stream_mode("NONE", -1, self.map_zoom, self.query_term)
             elif ch == curses.KEY_F9:
                 cmd = self._prompt_input(stdscr, "RCON (O:FullOut)")
