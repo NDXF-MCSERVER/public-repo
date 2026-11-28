@@ -20,7 +20,36 @@ A debug client python script included, only works on linux, use `./debugclient.p
 ----
 ## How to use debug tool
 
+Main Menu: include Worker load, Global Load and Global stat, you can use search/filter/query and sort by different value, query format same as /regiontps query
 
+![1](1.png)
+
+Use UP or DOWN to scroll cursor to select region, press Enter or 7/F7 to enter region detail
+
+Region detail have 4 views: Entity,Player,Chunk,Map
+
+![2](2.png)
+
+![3](3.png)
+
+![4](4.png)
+
+![5](5.png)
+
+Press enter in chunk and map view to jump to another and auto select the same chunk.
+
+
+You can use +/- in map view to zoom the TUI map.
+
+![6](6.png)
+
+You can use query to highlight regions in main menu.
+
+![7](7.png)
+
+Press E in anywhere to view region split/merge log (full client side, record when this time client start)
+
+![8](8.png)
 
 ----
 
