@@ -6,7 +6,7 @@ import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.HandlerList
 import org.bukkit.event.Listener
-import org.bukkit.event.player.PlayerLoginEvent
+import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.event.server.PluginDisableEvent
 import org.bukkit.plugin.Plugin
 import java.lang.reflect.Field
@@ -72,7 +72,7 @@ fun setPlayerNagle(player: Player, enableNagle: Boolean) {
         val channel = channelField!!.get(connection) as? Channel ?: return
 
         if (channel.isOpen) {
-            channel.config().setOption(ChannelOption.TCP_NODELAY, !enableNagle)
+            channel.eventLoop().execute { channel.config().setOption(ChannelOption.TCP_NODELAY, !enableNagle) }
         }
     } catch (e: Exception) {
         Bukkit.getLogger().warning("[NagleFix] Failed to update TCP_NODELAY for ${player.name}: ${e.message}")
@@ -80,12 +80,10 @@ fun setPlayerNagle(player: Player, enableNagle: Boolean) {
 }
 
 val nagleListener = object : Listener {
-    // 1. Hook on PlayerLoginEvent before chunk packets
+    // 1. Hook on PlayerJoinEvent before chunk packets
     @EventHandler(priority = EventPriority.MONITOR)
-    fun onLogin(event: PlayerLoginEvent) {
-        if (event.result == PlayerLoginEvent.Result.ALLOWED) {
-            setPlayerNagle(event.player, enableNagle = true)
-        }
+    fun onJoin(event: PlayerJoinEvent) {
+        setPlayerNagle(event.player, enableNagle = true)
     }
 
     // 2. Restore default state on unload or shutdown
