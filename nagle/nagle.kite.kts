@@ -110,3 +110,11 @@ Bukkit.getOnlinePlayers().forEach { player ->
 Bukkit.getLogger().info("[NagleFix] Enabled TCP Nagle (TCP_NODELAY=false); buffers managed by OS.")
 
 
+
+onUnload {
+    HandlerList.unregisterAll(nagleListener)
+    Bukkit.getOnlinePlayers().forEach { player ->
+        setPlayerNagle(player, enableNagle = false)
+    }
+    Bukkit.getLogger().info("[NagleFix] Script unloaded and restored default state.")
+}
