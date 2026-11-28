@@ -66,7 +66,7 @@ val RCON_PASSWORD = cfg.getString("password", "")!!
 val EXCLUSIVE_CMD_NAME = cfg.getString("exclusive-command", "regiontps-stream-ctl")!!
 val SAMPLE_INTERVAL_MS = cfg.getLong("sample-interval-ms", 500L).coerceAtLeast(100L)
 val HEARTBEAT_INTERVAL_MS = cfg.getLong("heartbeat-interval-ms", 2000L).coerceAtLeast(500L)
-val MAX_MISSED_HEARTBEATS = cfg.getInt("max-missed-heartbeats", 5).coerceAtLeast(2)
+val MAX_MISSED_HEARTBEATS = cfg.getInt("max-missed-heartbeats", 5).coerceAtLeast(8)
 
 val gson = Gson()
 val targetPlugin = server.pluginManager.getPlugin("FoliaRegionTpsExport")
@@ -161,14 +161,17 @@ var samplerTask: ScheduledTask? = null
 var heartbeatTask: ScheduledTask? = null
 val samplerLock = Any()
 val isSampling = AtomicBoolean(false)
+val lastHeavyQueryMs = java.util.concurrent.atomic.AtomicLong(0L)
 
 class ClientSession(val socket: Socket) {
     val remoteAddr: String = socket.remoteSocketAddress?.toString() ?: "unknown"
     val controlQueue = ConcurrentLinkedQueue<ByteArray>()
     val latestSnapshot = AtomicReference<ByteArray?>(null)
+    val chunkBatchQueue = ConcurrentLinkedQueue<ByteArray>()
     val writeSignal = Semaphore(0)
     val missedHeartbeats = AtomicInteger(0)
     val heartbeatSeq = AtomicInteger(0)
+    val closed = AtomicBoolean(false)
 
     @Volatile var authenticated = false
     @Volatile var streaming = false
@@ -176,28 +179,29 @@ class ClientSession(val socket: Socket) {
     @Volatile var targetChunkRid: Long = -1L
     @Volatile var mapZoom: Int = 2
     @Volatile var activeQueryCond: String = ""
-    @Volatile var active = true
+
+    val isActive: Boolean get() = !closed.get() && !socket.isClosed
+    private fun notifyWriter() { if (writeSignal.availablePermits() == 0) writeSignal.release() }
 
     fun pushLatestSnapshot(packedFrame: ByteArray) {
-        if (!active || !streaming) return
-        if (latestSnapshot.getAndSet(packedFrame) == null) {
-            writeSignal.release()
-        }
+        if (!isActive || !streaming) return
+        latestSnapshot.set(packedFrame)
+        notifyWriter()
     }
 
     fun sendControlPacket(id: Int, type: Int, payload: ByteArray = ByteArray(0)) {
-        if (!active) return
+        if (!isActive) return
         controlQueue.offer(packRconFrame(id, type, payload))
-        writeSignal.release()
+        notifyWriter()
     }
 
     fun close(reason: String) {
-        if (!active) return
-        active = false
+        if (!closed.compareAndSet(false, true)) return
         streaming = false
         controlQueue.clear()
         latestSnapshot.set(null)
-        writeSignal.release()
+        chunkBatchQueue.clear()
+        notifyWriter()
         allSessions.remove(this)
         if (subscribers.remove(this)) {
             updateSamplerState()
@@ -226,7 +230,7 @@ fun packRconFrame(id: Int, type: Int, payload: ByteArray): ByteArray {
 }
 
 fun hasActiveStreamSubscribers(): Boolean {
-    return subscribers.any { it.active && it.streaming && !it.socket.isClosed }
+    return subscribers.any { it.isActive && it.streaming }
 }
 
 fun updateSamplerState() {
@@ -254,13 +258,27 @@ fun updateSamplerState() {
                 val activeTargetRid = activeSub?.targetChunkRid ?: -1L
                 val activeZoom = activeSub?.mapZoom ?: 2
                 val activeQ = subscribers.firstOrNull { it.streaming && it.activeQueryCond.isNotBlank() }?.activeQueryCond ?: ""
-                fetchCompactSnapshotJson(requiredMode, activeTargetRid, activeZoom, activeQ).whenComplete { json, ex ->
+                if (activeQ.isNotBlank() || requiredMode == "EXTENSIVE") {
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - lastHeavyQueryMs.get() < 1200L) {
+                        isSampling.set(false)
+                        return@runAtFixedRate
+                    }
+                    lastHeavyQueryMs.set(nowMs)
+                }
+                fetchCompactSnapshotFrames(requiredMode, activeTargetRid, activeZoom, activeQ).whenComplete { frames, ex ->
                     isSampling.set(false)
-                    if (ex != null || json == null || !hasActiveStreamSubscribers()) return@whenComplete
-                    val packedFrame = packRconFrame(0, TYPE_EXT_STREAM_DATA, json.toByteArray(Charsets.UTF_8))
+                    if (ex != null || frames.isNullOrEmpty() || !hasActiveStreamSubscribers()) return@whenComplete
                     for (sub in subscribers) {
-                        if (sub.active && sub.streaming) {
-                            sub.pushLatestSnapshot(packedFrame)
+                        if (!sub.isActive || !sub.streaming) continue
+                        if (sub.latestSnapshot.get() == null) {
+                            sub.pushLatestSnapshot(frames[0])
+                        }
+                        if (frames.size > 1 && sub.chunkBatchQueue.isEmpty()) {
+                            for (i in 1 until frames.size) {
+                                sub.chunkBatchQueue.offer(frames[i])
+                            }
+                            sub.sendControlPacket(0, TYPE_EXT_HEARTBEAT_PING)
                         }
                     }
                 }
@@ -382,7 +400,7 @@ fun classifyChunkFeature(
     }
 }
 
-fun collectRegionChunksDetail(snap: RegionSnapshot, targetRid: Long, zoom: Int = 2): CompletableFuture<List<List<Any>>> {
+fun collectRegionChunksDetail(snap: RegionSnapshot, targetRid: Long, zoom: Int = 2, playerChunkMap: Map<String, List<Int>> = emptyMap()): CompletableFuture<List<List<Any>>> {
     if (targetRid < 0L) return CompletableFuture.completedFuture(emptyList())
     val targetRegion = snap.regions().firstOrNull { it.regionId() == targetRid }
         ?: return CompletableFuture.completedFuture(emptyList())
@@ -398,8 +416,29 @@ fun collectRegionChunksDetail(snap: RegionSnapshot, targetRid: Long, zoom: Int =
         server.regionScheduler.run(plugin, world, targetRegion.center().chunkX(), targetRegion.center().chunkZ()) { _ ->
             try {
                 val rawChunks = ArrayList<List<Any>>()
-                val ownedChunks = world.loadedChunks.filter { Bukkit.isOwnedByCurrentRegion(world, it.x, it.z) }
-                val targetChunks = if (ownedChunks.isNotEmpty()) ownedChunks else world.loadedChunks.toList()
+                val visited = HashSet<Long>()
+                val queue = ArrayDeque<Pair<Int, Int>>()
+                fun enqueueSeed(cx: Int, cz: Int) {
+                    if (Bukkit.isOwnedByCurrentRegion(world, cx, cz) && world.isChunkLoaded(cx, cz)) {
+                        val key = (cx.toLong() shl 32) or (cz.toLong() and 0xFFFFFFFFL)
+                        if (visited.add(key)) queue.addLast(cx to cz)
+                    }
+                }
+                enqueueSeed(targetRegion.center().chunkX(), targetRegion.center().chunkZ())
+                for (pName in targetRegion.players()) {
+                    val pChk = playerChunkMap[pName]
+                    if (pChk != null && pChk.size >= 2) enqueueSeed(pChk[0], pChk[1])
+                }
+                val targetChunks = ArrayList<org.bukkit.Chunk>()
+                while (queue.isNotEmpty() && targetChunks.size < 4096) {
+                    val (cx, cz) = queue.removeFirst()
+                    targetChunks.add(world.getChunkAt(cx, cz))
+                    for (dx in -1..1) {
+                        for (dz in -1..1) {
+                            if (dx != 0 || dz != 0) enqueueSeed(cx + dx, cz + dz)
+                        }
+                    }
+                }
                 for (chunk in targetChunks) {
                     if (!Bukkit.isOwnedByCurrentRegion(world, chunk.x, chunk.z)) continue
 
@@ -457,7 +496,7 @@ fun collectRegionChunksDetail(snap: RegionSnapshot, targetRid: Long, zoom: Int =
                 }
 
                 rawChunks.sortByDescending { it.get(6) as Int }
-                future.complete(rawChunks.take(10000))
+                future.complete(rawChunks)
             } catch (inner: Throwable) {
                 println("[RegionStream] Chunk scan error: ${inner.javaClass.simpleName}: ${inner.message}")
                 future.complete(emptyList())
@@ -470,7 +509,28 @@ fun collectRegionChunksDetail(snap: RegionSnapshot, targetRid: Long, zoom: Int =
     return future
 }
 
-fun fetchCompactSnapshotJson(detailMode: String, targetChunkRid: Long = -1L, zoom: Int = 2, queryCond: String = ""): CompletableFuture<String> {
+fun collectPlayerChunkCoordsSafely(): CompletableFuture<Map<String, List<Int>>> {
+    val players = Bukkit.getOnlinePlayers().toList()
+    if (players.isEmpty()) return CompletableFuture.completedFuture(emptyMap())
+    val result = ConcurrentHashMap<String, List<Int>>()
+    val futures = players.map { p ->
+        val cf = CompletableFuture<Void>()
+        val scheduled = runCatching {
+            p.scheduler.run(plugin, { _ ->
+                runCatching {
+                    val loc = p.location
+                    result[p.name] = listOf(loc.blockX shr 4, loc.blockZ shr 4)
+                }
+                cf.complete(null)
+            }, { cf.complete(null) })
+        }.getOrNull()
+        if (scheduled == null) cf.complete(null)
+        cf
+    }
+    return CompletableFuture.allOf(*futures.toTypedArray()).thenApply { result }
+}
+
+fun fetchCompactSnapshotFrames(detailMode: String, targetChunkRid: Long = -1L, zoom: Int = 2, queryCond: String = ""): CompletableFuture<List<ByteArray>> {
     if (!hasActiveStreamSubscribers()) {
         return CompletableFuture.failedFuture(IllegalStateException("No active stream subscribers"))
     }
@@ -495,14 +555,20 @@ fun fetchCompactSnapshotJson(detailMode: String, targetChunkRid: Long = -1L, zoo
     val future = run { val svcObj = getSnapshotService() ?: return CompletableFuture.failedFuture(IllegalStateException("SnapshotService not ready")); collectMethod.invoke(svcObj, modeObj) } as CompletableFuture<RegionSnapshot>
 
     return future.thenCompose { snap ->
-        probeRegionWorkerIds(snap).thenCombine(collectRegionChunksDetail(snap, targetChunkRid, zoom)) { wrkMap, chunksDetail ->
+        collectPlayerChunkCoordsSafely().thenCompose { playerChunkMap ->
+            probeRegionWorkerIds(snap).thenCombine(collectRegionChunksDetail(snap, targetChunkRid, zoom, playerChunkMap)) { wrkMap, chunksDetail ->
             var totalChunks = 0
                         var totalEntities = 0
             var totalUtil = 0.0
             var worstTps = 20.0
             var worstMspt = 0.0
 
-            val regionList = snap.regions().map { r ->
+            val targetRegions = if (parsedQueryObj != null) {
+                snap.regions().filter { queryMatchesMethod.invoke(parsedQueryObj, it) == true }
+            } else {
+                snap.regions()
+            }
+            val regionList = targetRegions.map { r ->
                 val t15 = r.timings().fifteenSeconds()
                 val t1m = r.timings().oneMinute()
                 val t5m = r.timings().fiveMinutes()
@@ -526,9 +592,9 @@ fun fetchCompactSnapshotJson(detailMode: String, targetChunkRid: Long = -1L, zoo
                     "ent" to r.stats().entities(),
                     "plr" to r.stats().players(),
                     "chk" to r.stats().chunks(),
-                    "players" to r.players(), "player_chunks" to r.players().mapNotNull { pName -> Bukkit.getPlayerExact(pName)?.location?.let { loc -> listOf(loc.blockX shr 4, loc.blockZ shr 4) } }
+                    "players" to r.players(), "player_chunks" to r.players().mapNotNull { pName -> playerChunkMap[pName] }
                 )
-                if (snap.includesEntityStatistics()) {
+                if (detailMode != "NONE" && snap.includesEntityStatistics()) {
                     entryMap["entity_counts"] = r.entityCounts().associate { it.entityId() to it.count() }
                 }
                 entryMap
@@ -553,34 +619,50 @@ fun fetchCompactSnapshotJson(detailMode: String, targetChunkRid: Long = -1L, zoo
                 ),
                 "regions" to regionList
             )
-            if (chunksDetail.isNotEmpty()) root["chunks_detail"] = chunksDetail
+            val allChunksDetail = chunksDetail
             if (parsedQueryObj != null) {
-                root["query_rids"] = snap.regions().filter { queryMatchesMethod.invoke(parsedQueryObj, it) == true }.map { it.regionId() }
+                root["query_rids"] = targetRegions.map { it.regionId() }
             }
             if (queryErrStr.isNotEmpty()) root["query_err"] = queryErrStr
-            gson.toJson(root)
+            val frames = ArrayList<ByteArray>()
+            frames.add(packRconFrame(0, TYPE_EXT_STREAM_DATA, gson.toJson(root).toByteArray(Charsets.UTF_8)))
+            if (targetChunkRid >= 0L && allChunksDetail.isNotEmpty()) {
+                val batchSize = 2500
+                var seq = 1
+                var idx = 0
+                while (idx < allChunksDetail.size) {
+                    val end = minOf(idx + batchSize, allChunksDetail.size)
+                    val batchPayload = linkedMapOf<String, Any>(
+                        "rid" to targetChunkRid,
+                        "chunks_detail" to allChunksDetail.subList(idx, end)
+                    )
+                    frames.add(packRconFrame(seq++, TYPE_EXT_STREAM_DATA, gson.toJson(batchPayload).toByteArray(Charsets.UTF_8)))
+                    idx = end
+                }
+            }
+            frames
         }
     }
+}
 }
 
 fun handleClientSession(session: ClientSession) {
     server.asyncScheduler.runNow(plugin) { _ ->
         try {
-            val out = BufferedOutputStream(session.socket.outputStream)
-            while (session.active && !session.socket.isClosed) {
+            val out = BufferedOutputStream(session.socket.outputStream, 24576)
+            while (session.isActive) {
                 session.writeSignal.acquire()
-                if (!session.active) break
-
-                var ctrl: ByteArray?
-                while (session.controlQueue.poll().also { ctrl = it } != null) {
-                    out.write(ctrl!!)
+                session.writeSignal.drainPermits()
+                if (!session.isActive) break
+                while (session.isActive) {
+                    val ctrl = session.controlQueue.poll()
+                    if (ctrl != null) { out.write(ctrl); out.flush(); continue }
+                    val snapshot = session.latestSnapshot.getAndSet(null)
+                    if (snapshot != null) { out.write(snapshot); out.flush(); continue }
+                    val chunkBatch = session.chunkBatchQueue.poll()
+                    if (chunkBatch != null) { out.write(chunkBatch); out.flush(); continue }
+                    break
                 }
-
-                val snapshot = session.latestSnapshot.getAndSet(null)
-                if (snapshot != null) {
-                    out.write(snapshot)
-                }
-                out.flush()
             }
         } catch (e: SocketException) {
             session.close("Write channel RST/Broken Pipe (${e.message})")
@@ -597,11 +679,11 @@ fun handleClientSession(session: ClientSession) {
         val input = DataInputStream(BufferedInputStream(session.socket.inputStream))
         val lenBuf = ByteArray(4)
 
-        while (session.active && !session.socket.isClosed) {
+        while (session.isActive) {
             input.readFully(lenBuf)
             val length = ByteBuffer.wrap(lenBuf).order(ByteOrder.LITTLE_ENDIAN).int
 
-            if (length < 10 || length > 65536) {
+            if (length < 10 || length > 16777216) {
                 session.close("Invalid frame length ($length)")
                 break
             }
@@ -744,8 +826,9 @@ fun startStreamService() {
 
             while (!ss.isClosed) {
                 val clientSocket = ss.accept().apply {
-                    tcpNoDelay = true
                     keepAlive = true
+                    sendBufferSize = 32768
+                    receiveBufferSize = 32768
                 }
                 val session = ClientSession(clientSocket)
                 allSessions.add(session)
