@@ -628,9 +628,10 @@ We tested on:
 
 - A Server: single Intel Xeon 8373C, 256G total memory, 2T SSD.
 - OS: Linux, RockyLinux 9.6
-- Hypervisor: KVM + Libvirt
+- Hypervisor: KVM + Libvirt, 18 cores, 32G memory, 200G disk
 - Java: graalvm-jdk-25.0.5.1+4.1
 - Folia version: 26.2, lophine
+- Server config: view-distance 16, simulation-distance 10, tick threads 10, chunk worker 8, chunk io 4
 
 ## Appendix II - Guest virtual machine libvirt config
 
