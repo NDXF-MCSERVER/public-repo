@@ -303,7 +303,7 @@ We give JVM 28G memory(32G VM), and change some value due to memory size
 
 ### 5.1 Java FFM
 
-From Java 22, java have FFM to use anything inside whole OS, not just in JVM. To enable this feature in java 25 add `--enable-native-access=ALL-UNNAME`
+From Java 22, java have FFM to use anything inside whole OS, not just in JVM. To enable this feature in java 25 add `--enable-native-access=ALL-UNNAMED`
 
 ### 5.2 Java thread
 
