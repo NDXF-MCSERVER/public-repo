@@ -1,6 +1,6 @@
 # Minecraft Server Performance Tuning
 
-Version 1.0 20261129 Licenced by CC0 
+Version 1.0 20261129 Licensed by CC0 - Fix ver 1.0.3 20261130
 
 No AI Agents used in this document and all test. Only use AI web chat mode and copy+paste to translate fake code to standard java code and compare diff.
 
@@ -200,9 +200,9 @@ Please notice it is all CPUs you can use. If it all in isolated cpus, it will ru
 
 Example: We have a 8 core server
 
-- We want 4 main tick thread,5-7, and leave 0-3 for OS and other threads.
+- We want 4 main tick thread,4-7, and leave 0-3 for OS and other threads.
 
-  ALL 0-7 ALLOW-ALL  0-3  ALLOW-ONLY-TICK 5-7
+  ALL 0-7 ALLOW-ALL  0-3  ALLOW-ONLY-TICK 4-7
 
 Add  grub cmdline in `/etc/default/grub`, only isolate managed irq, and pin other irqs to normal cpu set.
 
@@ -224,7 +224,7 @@ Example: We have a 8 core server
 
 - We want 4 main tick thread,5-7, and leave 0-1 for OS and irq, but allow other thread to run on 0-3
 
-  ALL 0-7 ALLOW-ALL  0-1 ALLOW-ALL-OTHER-THREAD 0-3  ALLOW-ONLY-TICK 5-7
+  ALL 0-7 ALLOW-ALL  0-1 ALLOW-ALL-OTHER-THREAD 0-3  ALLOW-ONLY-TICK 4-7
 
 Add  grub cmdline in `/etc/default/grub`, only isolate managed irq, and pin other irqs to normal cpu set.
 
@@ -463,7 +463,31 @@ return result;
 
 ```
 
-### 5.6 Test config and result
+### 5.6 Folia threads and regions
+
+In a folia server, region is not a thread, it is only a block of java heap. Folia core is attempt to run 1 tick for all regions in per 50ms.
+
+There are 4 main type threads that you can config the number:
+
+- RegionScheduler: It is the thread to run tick for all regions
+- Chunk IO:  It read and write chunk file from and to disk
+- Chunk worker: It load and generate chunks.
+- Netty: It do TCP I/O for players
+
+Other threads you can not config, such as asyncscheduler, threads created by plugin, GC, and other more things.
+
+
+> **Notice on Child Thread Affinity Inheritance:**
+> On Linux, newly spawned threads (`clone()` / `pthread_create()`) automatically inherit the CPU affinity mask (`cpus_allowed`) of their parent thread at creation time.
+>
+> - **Why this matters for JVM & GC threads:** Internal C++ JVM threads (such as `GC Thread`, `VM Thread`, and `C2 CompilerThread`) are not visible in Java's `ThreadGroup` enumeration. Therefore, you should launch the JVM process inside your housekeeping/unisolated core pool first (e.g., via `taskset -c 0-7 java ...` or `systemd` `AllowedCPUs=0-7`). All JVM internal threads and dynamically spawned worker threads will automatically inherit `0-7` by default, keeping your isolated cores (`isolcpus`) completely clean until the plugin explicitly pins target Tick/Worker threads onto them.
+>
+> - **Dynamic Pool Expansion:** If Folia or a plugin dynamically creates new worker threads after server startup, they will inherit the parent thread's mask—meaning threads spawned by a pinned Region thread may inherit that single core unless periodically re-evaluated or captured by `/affinity reload`.
+>
+
+
+
+### 5.7 Test config and result
 
 In our 18 core test vm we made a config:
 
@@ -538,21 +562,6 @@ Folia Async Scheduler Thread #7       | 666870 | 0-7
 Folia Async Scheduler Thread #8       | 666871 | 0-7        
 DefaultDispatcher-worker-4            | 667886 | 0-7      
 ```
-
-
-
-> **Notice on Child Thread Affinity Inheritance:**
-> On Linux, newly spawned threads (`clone()` / `pthread_create()`) automatically inherit the CPU affinity mask (`cpus_allowed`) of their parent thread at creation time.
->
-> - **Why this matters for JVM & GC threads:** Internal C++ JVM threads (such as `GC Thread`, `VM Thread`, and `C2 CompilerThread`) are not visible in Java's `ThreadGroup` enumeration. Therefore, you should launch the JVM process inside your housekeeping/unisolated core pool first (e.g., via `taskset -c 0-7 java ...` or `systemd` `AllowedCPUs=0-7`). All JVM internal threads and dynamically spawned worker threads will automatically inherit `0-7` by default, keeping your isolated cores (`isolcpus`) completely clean until the plugin explicitly pins target Tick/Worker threads onto them.
->
-> - **Dynamic Pool Expansion:** If Folia or a plugin dynamically creates new worker threads after server startup, they will inherit the parent thread's mask—meaning threads spawned by a pinned Region thread may inherit that single core unless periodically re-evaluated or captured by `/affinity reload`.
->
->   
->
->   
->
->   
 
 ------
 
@@ -631,7 +640,7 @@ We tested on:
 - Hypervisor: KVM + Libvirt, 18 cores, 32G memory, 200G disk
 - Java: graalvm-jdk-25.0.5.1+4.1
 - Folia version: 26.2, lophine
-- Server config: view-distance 16, simulation-distance 10, tick threads 10, chunk worker 8, chunk io 4
+- Server config: view-distance 16, simulation-distance 10, tick threads 10, chunk worker 8, chunk io 4.
 
 ## Appendix II - Guest virtual machine libvirt config
 
