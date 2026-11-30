@@ -222,7 +222,7 @@ systemctl set-property mcserver.service AllowedCPUs=0-7 CPUAffinity=0-3
 ### 3.3 A more complex situation
 Example: We have a 8 core server
 
-- We want 4 main tick thread,5-7, and leave 0-1 for OS and irq, but allow other thread to run on 0-3
+- We want 4 main tick thread,4-7, and leave 0-1 for OS and irq, but allow other thread to run on 0-3
 
   ALL 0-7 ALLOW-ALL  0-1 ALLOW-ALL-OTHER-THREAD 0-3  ALLOW-ONLY-TICK 4-7
 
