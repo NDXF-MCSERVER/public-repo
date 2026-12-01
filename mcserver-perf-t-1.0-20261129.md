@@ -6,6 +6,9 @@ License: CC0 1.0 Universal (Public Domain)
 
 No AI Agents used in this document and all test. Only use AI web chat mode and copy+paste to translate fake code to standard java code, compare diff and coment, generate summay of data.
 
+[toc]
+
+
 ## Abstract
 
 This document record a way to optimize the server performance for Minecraft Java Edition, and its test result. Test on Lophine, a Folia fork, multithread server for Minecraft version 26.2 with Java version 25.0 on linux. Can use similar way to do with Paper and Paper forks, fabric server, neoforge server. Only need to change a little code and migrate the plugin to server mod.
