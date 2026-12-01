@@ -19,7 +19,7 @@ This document record a way to optimize the server performance for Minecraft Java
 
 If you just run server on physical machine, you only need to read this part, ignore the chapter 2. Virtual machine.
 
-### 1.1 **HugePages**
+### 1.1 HugePages
 
 At first, Enable HugePage if your CPU support, in `/etc/default/grub `, add params below (number is your jvm total memory size or you virtual machine total memory size, example 32G):
 
@@ -37,7 +37,7 @@ Then add below line in file `/etc/fstab`
 nodev /mnt/huge1g hugetlbfs pagesize=1GB 0 0
 ```
 
-### 1.2 **CPU isolation**
+### 1.2 CPU isolation
 
 > **WARNING: YOU MUST LEAVE AT LEAST 1 LOGICAL CPU OUTSIDE THE `isolcpus` GROUP!**
 
