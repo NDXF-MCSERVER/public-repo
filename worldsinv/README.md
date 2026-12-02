@@ -25,6 +25,13 @@ Feature:
 
 Spawn point scope: group+world_namespace
 
+**Changelog**
+
+1.0.1: Initial release, full rewrite. HAVE BUGS, USE 1.0.3 INSTEAD
+
+1.0.3: Fix worldsinv-state-writer thread, let it start when server start, to get affinity. Use EntityAddToWorldEvent to detect player teleport cross world.
+
+
 ## Command
 
 `/worldsinv group addworld group world` Add world to group
