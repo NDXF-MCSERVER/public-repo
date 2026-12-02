@@ -670,7 +670,7 @@ As the test result:
 
 ## Summary
 
-> Test detail and result in: Appendix V - Test method and test result in different condition
+> Test detail and result in: Appendix VI - Test method and test result in different condition
 
 Based on our orthogonal benchmark matrices across physical hosts, KVM virtualization layers, Linux kernel scheduling domains, and JVM thread affinity, full-stack optimization eliminates **~20%–35%** of single-thread tick latency and completely removes tick jitter under extreme entity loads:
 
