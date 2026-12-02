@@ -518,10 +518,10 @@ Other threads you can not config, such as asyncscheduler, threads created by plu
 
 
 ### 5.7 Dynamic pool pre-warming and thread factory
-As noted in Section 5.6 , Linux child threads inherit the CPU affinity mask of their parent thread at creation time. Because `ThreadAffinityPlugin` terminates its watcher scheduler 30 seconds after `ServerLoadEvent` to avoid runtime jitter, lazy-initialized global thread pools (such as `MCUtil.ASYNC_EXECUTOR` or `Commands.COMMAND_SENDING_POOL`) spawned later by a pinned `Folia Region Scheduler Thread` will inherit that single isolated core mask. Furthermore, cached thread pools with `corePoolSize = 0` destroy idle workers after `keepAliveTime` (60s) and recreate them later on arbitrary tick threads.
+As noted in Section 5.6 , Linux child threads inherit the CPU affinity mask of their parent thread at creation time. Because `ThreadAffinityPlugin` terminates its watcher scheduler 30 seconds after `ServerLoadEvent` to avoid runtime jitter, lazy-initialized global thread pools (such as `MCUtil.ASYNC_EXECUTOR` or `Commands.COMMAND_SENDING_POOL`) spawned later by a pinned `Folia Region Scheduler Thread` will inherit that single isolated core mask. Furthermore, cached thread pools may destroy idle workers after `keepAliveTime` and recreate them later on arbitrary tick threads.
 
 To close this gap without introducing periodic runtime polling or modifying `ThreadAffinityPlugin`, we deploy a lightweight companion shim (`PoolPrewarm`):
-1. Startup Pre-warming & Core Retention: During `POSTWORLD` initialization (while running inside the `0-7` housekeeping core group), it reflects target `ThreadPoolExecutor` instances, raises `corePoolSize` with `allowCoreThreadTimeOut(false)`, and dispatches dummy tasks to materialize and pin core worker threads permanently inside `0-7`.
+1. Startup Pre-warming: During `POSTWORLD` initialization (while running inside the `0-7` housekeeping core group), it reflects target `ThreadPoolExecutor` instances, and dispatches dummy tasks to materialize core worker threads inside the configured housekeeping core pool.
 2. Non-blocking ThreadFactory Interception: For elastic cached pools that scale up under peak player load, it wraps the underlying `ThreadFactory`. Whenever a new worker thread is spawned at runtime, it enqueues a coalesced, non-blocking sync task onto a single daemon worker (`PoolPrewarm-SyncWorker`) to invoke `ThreadAffinityPlugin#applyAffinityRules()`, immediately pulling newly expanded threads back into `0-7` without touching dynamic per-region threads (such as WorldGuard chunk tables).
 
 ### 5.8 Test config and result
@@ -1281,13 +1281,12 @@ public final class PoolPrewarm extends JavaPlugin {
         if (execSec != null) {
             for (String key : execSec.getKeys(false)) {
                 String target = execSec.getString(key + ".target", "").trim();
-                int threads = Math.max(1, execSec.getInt(key + ".threads", 1));
+                int threads = Math.max(0, execSec.getInt(key + ".threads", 0));
                 long holdMs = Math.max(5L, execSec.getLong(key + ".hold_ms", 50L));
                 int depth = Math.max(0, execSec.getInt(key + ".depth", 1));
-                boolean keepAlive = execSec.getBoolean(key + ".keep_alive", false);
                 boolean wrapFactory = execSec.getBoolean(key + ".wrap_factory", false);
                 if (!target.isEmpty()) {
-                    prewarmExecutor(key, target, threads, holdMs, depth, keepAlive, wrapFactory);
+                    processExecutor(key, target, threads, holdMs, depth, wrapFactory);
                 }
             }
         }
@@ -1312,7 +1311,6 @@ public final class PoolPrewarm extends JavaPlugin {
     }
 
     private void enqueueAffinitySync() {
-        // Coalesce burst spawns: at most 1 queued task waiting behind any currently running task
         if (queuedCount.incrementAndGet() > 1) {
             queuedCount.decrementAndGet();
             return;
@@ -1347,7 +1345,7 @@ public final class PoolPrewarm extends JavaPlugin {
         }
     }
 
-    private void prewarmExecutor(String label, String target, int threads, long holdMs, int maxDepth, boolean keepAlive, boolean wrapFactory) {
+    private void processExecutor(String label, String target, int threads, long holdMs, int maxDepth, boolean wrapFactory) {
         try {
             String[] fSplit = target.split("#", 2);
             String targetField = fSplit.length > 1 ? fSplit[1].trim() : null;
@@ -1371,7 +1369,7 @@ public final class PoolPrewarm extends JavaPlugin {
             }
 
             List<String> fields = new ArrayList<>();
-            if (scanAndTrigger(label, inspectClazz, instance, targetField, threads, holdMs, maxDepth, keepAlive, wrapFactory, fields) == 0) {
+            if (scanAndApply(label, inspectClazz, instance, targetField, threads, holdMs, maxDepth, wrapFactory, fields) == 0) {
                 getLogger().warning("[Prewarm] No matching Executor for [" + label + "]: " + target + " | Fields: " + fields);
             }
         } catch (Throwable t) {
@@ -1379,9 +1377,9 @@ public final class PoolPrewarm extends JavaPlugin {
         }
     }
 
-    private int scanAndTrigger(String label, Class<?> clazz, Object instance, String targetField,
-                               int threads, long holdMs, int depthLeft, boolean keepAlive, boolean wrapFactory,
-                               List<String> debugFields) throws IllegalAccessException {
+    private int scanAndApply(String label, Class<?> clazz, Object instance, String targetField,
+                             int threads, long holdMs, int depthLeft, boolean wrapFactory,
+                             List<String> debugFields) throws IllegalAccessException {
         int hits = 0;
         for (Class<?> c = clazz; c != null && c != Object.class; c = c.getSuperclass()) {
             for (Field field : c.getDeclaredFields()) {
@@ -1394,38 +1392,33 @@ public final class PoolPrewarm extends JavaPlugin {
                 if (val == null) continue;
 
                 if (val instanceof Executor pool && (targetField == null || field.getName().equals(targetField))) {
-                    if (pool instanceof ThreadPoolExecutor tpe) {
-                        if (wrapFactory) {
-                            ThreadFactory orig = tpe.getThreadFactory();
-                            tpe.setThreadFactory(r -> orig.newThread(() -> {
-                                enqueueAffinitySync();
-                                r.run();
-                            }));
-                        }
-                        if (keepAlive) {
-                            if (tpe.getCorePoolSize() < threads) {
-                                tpe.setCorePoolSize(threads);
-                            }
-                            tpe.allowCoreThreadTimeOut(false);
+                    if (wrapFactory && pool instanceof ThreadPoolExecutor tpe) {
+                        ThreadFactory orig = tpe.getThreadFactory();
+                        tpe.setThreadFactory(r -> orig.newThread(() -> {
+                            enqueueAffinitySync();
+                            r.run();
+                        }));
+                    }
+
+                    if (threads > 0) {
+                        var latch = new CountDownLatch(threads);
+                        for (int i = 0; i < threads; i++) {
+                            pool.execute(() -> {
+                                latch.countDown();
+                                try {
+                                    latch.await(holdMs, TimeUnit.MILLISECONDS);
+                                } catch (InterruptedException ignored) {}
+                            });
                         }
                     }
 
-                    var latch = new CountDownLatch(threads);
-                    for (int i = 0; i < threads; i++) {
-                        pool.execute(() -> {
-                            latch.countDown();
-                            try {
-                                latch.await(holdMs, TimeUnit.MILLISECONDS);
-                            } catch (InterruptedException ignored) {}
-                        });
-                    }
-                    getLogger().info("[Prewarm] Triggered [" + label + "] -> "
+                    getLogger().info("[Prewarm] Configured [" + label + "] -> "
                             + c.getName() + "#" + field.getName()
-                            + " (workers=" + threads + ", keepAlive=" + keepAlive + ", wrapFactory=" + wrapFactory + ")");
+                            + " (spawned=" + threads + ", wrapFactory=" + wrapFactory + ")");
                     hits++;
                 } else if (depthLeft > 0 && !field.getType().isPrimitive()
                         && !field.getType().getName().startsWith("java.")) {
-                    hits += scanAndTrigger(label, val.getClass(), val, targetField, threads, holdMs, depthLeft - 1, keepAlive, wrapFactory, new ArrayList<>());
+                    hits += scanAndApply(label, val.getClass(), val, targetField, threads, holdMs, depthLeft - 1, wrapFactory, new ArrayList<>());
                 }
             }
         }
@@ -1450,10 +1443,9 @@ classes: []
 executors:
   paper_mcutil_async:
     target: "io.papermc.paper.util.MCUtil#ASYNC_EXECUTOR"
-    threads: 2
+    threads: 0
     hold_ms: 50
     depth: 0
-    keep_alive: true
     wrap_factory: true
 
   nms_command_builder:
@@ -1461,7 +1453,6 @@ executors:
     threads: 2
     hold_ms: 50
     depth: 0
-    keep_alive: true
     wrap_factory: true
 ```
 
