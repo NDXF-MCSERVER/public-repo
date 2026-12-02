@@ -1,13 +1,17 @@
+---
+title: Minecraft Server Performance Tuning
+author: NDXF MCSERVER
+---
+
 # Minecraft Server Performance Tuning
 
-Version 1.0 20261129 \- Fix ver 1.0.5 20261201
+Version 1.0 20261129 \- Fix ver 1.0.6 20261202
 
 License: CC0 1.0 Universal (Public Domain)
 
 No AI Agents used in this document and all test. Only use AI web chat mode and copy+paste to translate fake code to standard java code, compare diff and coment, generate summay of data.
 
 [toc]
-
 
 ## Abstract
 
@@ -513,7 +517,14 @@ Other threads you can not config, such as asyncscheduler, threads created by plu
 
 
 
-### 5.7 Test config and result
+### 5.7 Dynamic pool pre-warming and thread factory
+As noted in Section 5.6 , Linux child threads inherit the CPU affinity mask of their parent thread at creation time. Because `ThreadAffinityPlugin` terminates its watcher scheduler 30 seconds after `ServerLoadEvent` to avoid runtime jitter, lazy-initialized global thread pools (such as `MCUtil.ASYNC_EXECUTOR` or `Commands.COMMAND_SENDING_POOL`) spawned later by a pinned `Folia Region Scheduler Thread` will inherit that single isolated core mask. Furthermore, cached thread pools with `corePoolSize = 0` destroy idle workers after `keepAliveTime` (60s) and recreate them later on arbitrary tick threads.
+
+To close this gap without introducing periodic runtime polling or modifying `ThreadAffinityPlugin`, we deploy a lightweight companion shim (`PoolPrewarm`):
+1. Startup Pre-warming & Core Retention: During `POSTWORLD` initialization (while running inside the `0-7` housekeeping core group), it reflects target `ThreadPoolExecutor` instances, raises `corePoolSize` with `allowCoreThreadTimeOut(false)`, and dispatches dummy tasks to materialize and pin core worker threads permanently inside `0-7`.
+2. Non-blocking ThreadFactory Interception: For elastic cached pools that scale up under peak player load, it wraps the underlying `ThreadFactory`. Whenever a new worker thread is spawned at runtime, it enqueues a coalesced, non-blocking sync task onto a single daemon worker (`PoolPrewarm-SyncWorker`) to invoke `ThreadAffinityPlugin#applyAffinityRules()`, immediately pulling newly expanded threads back into `0-7` without touching dynamic per-region threads (such as WorldGuard chunk tables).
+
+### 5.8 Test config and result
 
 In our 18 core test vm we made a config:
 
@@ -1229,7 +1240,234 @@ END {
 
 
 
-## Appendix V - Test method and test result in different condition
+## Appendix V - Thread pool prewarm plugin
+
+```java
+package local.ndxf.plugin.poolprewarm;
+
+import org.bukkit.Bukkit;
+import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.java.JavaPlugin;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public final class PoolPrewarm extends JavaPlugin {
+    private ExecutorService serialWorker;
+    private final AtomicInteger queuedCount = new AtomicInteger(0);
+
+    @Override
+    public void onEnable() {
+        saveDefaultConfig();
+        var cfg = getConfig();
+
+        for (String cn : cfg.getStringList("classes")) {
+            if (cn == null || cn.isBlank()) continue;
+            try {
+                Class.forName(cn.trim(), true, getClassLoader());
+                getLogger().info("[Prewarm] Initialized class: " + cn.trim());
+            } catch (Throwable t) {
+                getLogger().warning("[Prewarm] Failed class '" + cn + "': " + t);
+            }
+        }
+
+        ConfigurationSection execSec = cfg.getConfigurationSection("executors");
+        if (execSec != null) {
+            for (String key : execSec.getKeys(false)) {
+                String target = execSec.getString(key + ".target", "").trim();
+                int threads = Math.max(1, execSec.getInt(key + ".threads", 1));
+                long holdMs = Math.max(5L, execSec.getLong(key + ".hold_ms", 50L));
+                int depth = Math.max(0, execSec.getInt(key + ".depth", 1));
+                boolean keepAlive = execSec.getBoolean(key + ".keep_alive", false);
+                boolean wrapFactory = execSec.getBoolean(key + ".wrap_factory", false);
+                if (!target.isEmpty()) {
+                    prewarmExecutor(key, target, threads, holdMs, depth, keepAlive, wrapFactory);
+                }
+            }
+        }
+    }
+
+    @Override
+    public void onDisable() {
+        if (serialWorker != null && !serialWorker.isShutdown()) {
+            serialWorker.shutdownNow();
+        }
+    }
+
+    private synchronized ExecutorService getOrCreateSerialWorker() {
+        if (serialWorker == null || serialWorker.isShutdown()) {
+            serialWorker = Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "PoolPrewarm-SyncWorker");
+                t.setDaemon(true);
+                return t;
+            });
+        }
+        return serialWorker;
+    }
+
+    private void enqueueAffinitySync() {
+        // Coalesce burst spawns: at most 1 queued task waiting behind any currently running task
+        if (queuedCount.incrementAndGet() > 1) {
+            queuedCount.decrementAndGet();
+            return;
+        }
+        long delayMs = Math.max(10L, getConfig().getLong("factory_sync_delay_ms", 100L));
+        getOrCreateSerialWorker().execute(() -> {
+            try {
+                Thread.sleep(delayMs);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            } finally {
+                queuedCount.decrementAndGet();
+            }
+            invokeSyncTarget();
+        });
+    }
+
+    private void invokeSyncTarget() {
+        String pName = getConfig().getString("sync_target.plugin", "ThreadAffinity").trim();
+        String mName = getConfig().getString("sync_target.method", "applyAffinityRules").trim();
+        if (pName.isEmpty() || mName.isEmpty()) return;
+        Plugin plugin = Bukkit.getPluginManager().getPlugin(pName);
+        if (plugin == null) return;
+        try {
+            Object res = plugin.getClass().getMethod(mName).invoke(plugin);
+            if (res != null && !res.toString().contains("Updated 0")) {
+                getLogger().info("[Prewarm] Auto-affinity sync: " + res);
+            }
+        } catch (Throwable t) {
+            getLogger().warning("[Prewarm] Failed " + pName + "#" + mName + ": " + t);
+        }
+    }
+
+    private void prewarmExecutor(String label, String target, int threads, long holdMs, int maxDepth, boolean keepAlive, boolean wrapFactory) {
+        try {
+            String[] fSplit = target.split("#", 2);
+            String targetField = fSplit.length > 1 ? fSplit[1].trim() : null;
+
+            String[] mSplit = fSplit[0].split("@", 2);
+            String className = mSplit[0].trim();
+            String getterMethod = mSplit.length > 1 ? mSplit[1].trim() : null;
+
+            Class<?> rootClazz = Class.forName(className, true, getClassLoader());
+            Object instance = null;
+            Class<?> inspectClazz = rootClazz;
+
+            if (getterMethod != null && !getterMethod.isEmpty()) {
+                Method m = rootClazz.getMethod(getterMethod);
+                instance = m.invoke(null);
+                if (instance == null) {
+                    getLogger().warning("[Prewarm] Getter returned null for [" + label + "]: " + target);
+                    return;
+                }
+                inspectClazz = instance.getClass();
+            }
+
+            List<String> fields = new ArrayList<>();
+            if (scanAndTrigger(label, inspectClazz, instance, targetField, threads, holdMs, maxDepth, keepAlive, wrapFactory, fields) == 0) {
+                getLogger().warning("[Prewarm] No matching Executor for [" + label + "]: " + target + " | Fields: " + fields);
+            }
+        } catch (Throwable t) {
+            getLogger().warning("[Prewarm] Failed [" + label + "] (" + target + "): " + t);
+        }
+    }
+
+    private int scanAndTrigger(String label, Class<?> clazz, Object instance, String targetField,
+                               int threads, long holdMs, int depthLeft, boolean keepAlive, boolean wrapFactory,
+                               List<String> debugFields) throws IllegalAccessException {
+        int hits = 0;
+        for (Class<?> c = clazz; c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Field field : c.getDeclaredFields()) {
+                boolean isStatic = Modifier.isStatic(field.getModifiers());
+                if (instance == null && !isStatic) continue;
+
+                debugFields.add(field.getName() + ":" + field.getType().getSimpleName());
+                field.setAccessible(true);
+                Object val = field.get(isStatic ? null : instance);
+                if (val == null) continue;
+
+                if (val instanceof Executor pool && (targetField == null || field.getName().equals(targetField))) {
+                    if (pool instanceof ThreadPoolExecutor tpe) {
+                        if (wrapFactory) {
+                            ThreadFactory orig = tpe.getThreadFactory();
+                            tpe.setThreadFactory(r -> orig.newThread(() -> {
+                                enqueueAffinitySync();
+                                r.run();
+                            }));
+                        }
+                        if (keepAlive) {
+                            if (tpe.getCorePoolSize() < threads) {
+                                tpe.setCorePoolSize(threads);
+                            }
+                            tpe.allowCoreThreadTimeOut(false);
+                        }
+                    }
+
+                    var latch = new CountDownLatch(threads);
+                    for (int i = 0; i < threads; i++) {
+                        pool.execute(() -> {
+                            latch.countDown();
+                            try {
+                                latch.await(holdMs, TimeUnit.MILLISECONDS);
+                            } catch (InterruptedException ignored) {}
+                        });
+                    }
+                    getLogger().info("[Prewarm] Triggered [" + label + "] -> "
+                            + c.getName() + "#" + field.getName()
+                            + " (workers=" + threads + ", keepAlive=" + keepAlive + ", wrapFactory=" + wrapFactory + ")");
+                    hits++;
+                } else if (depthLeft > 0 && !field.getType().isPrimitive()
+                        && !field.getType().getName().startsWith("java.")) {
+                    hits += scanAndTrigger(label, val.getClass(), val, targetField, threads, holdMs, depthLeft - 1, keepAlive, wrapFactory, new ArrayList<>());
+                }
+            }
+        }
+        return hits;
+    }
+}
+```
+
+
+
+Example config:
+
+```
+sync_target:
+  plugin: "ThreadAffinity"
+  method: "applyAffinityRules"
+
+factory_sync_delay_ms: 100
+
+classes: []
+
+executors:
+  paper_mcutil_async:
+    target: "io.papermc.paper.util.MCUtil#ASYNC_EXECUTOR"
+    threads: 2
+    hold_ms: 50
+    depth: 0
+    keep_alive: true
+    wrap_factory: true
+
+  nms_command_builder:
+    target: "net.minecraft.commands.Commands#COMMAND_SENDING_POOL"
+    threads: 2
+    hold_ms: 50
+    depth: 0
+    keep_alive: true
+    wrap_factory: true
+```
+
+
+
+## Appendix VI - Test method and test result in different condition
 
 We designed 4 tests to test performance in different conditions:
 
