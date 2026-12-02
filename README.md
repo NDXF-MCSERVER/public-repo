@@ -25,3 +25,7 @@ Refer to README.md in per dir to view detail.
 ## Folia region
 
 ![2](region.png)
+
+## Region, worker thread and scheduler
+
+![3](scheduler.png)
