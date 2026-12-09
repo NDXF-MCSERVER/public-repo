@@ -10,7 +10,7 @@
 
 **BOTH JAVA AGENT AND PLUGIN SAME JAR FILE**
 
-May be the first CFS with priority for folia EDF scheduler.
+May be the first simple CFS with priority for folia EDF scheduler.
 
 Rule: Highest priority +7 Lowest priority normal -7 special -8
 
