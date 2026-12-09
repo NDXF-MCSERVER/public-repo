@@ -20,7 +20,13 @@ Refer to README.md in per dir to view detail.
 - threadaffinity: plugin ThreadAffinity, use java FFM to pin thread affinity, support thread regex, cpu pin or pool
 - worldsinv: plugin worldsinv, complete new from folia 26.2 own by us, no old code from legacy upstream, allow you to split inventory/gamemode/spawnpoint by world group
 - sysctl: a sysctl config, to allow player connect to server in weak network 
+- poolprewarm: plugin PoolPrewarm, allow you to create PaperAsync* and other threads when server start, **use with threadaffinity**
+- ntpd: pluin ntpd, sync daytime to client every interval to avoid cli
+
+**BELOW THIS LINE IS EXPERIMENTAL, PROVIDE AS IS, USE BY YOUR OWN RISK**
+
 - nagle: kite.kts script nagle, enable tcp nagle on paper/folia, for test, or may be useful for weak network players, **need to work with sysctl config**
+- folianice: plgin FoliaNice, CFS with priority, java agent use with folia EDF, allow to set different priority of regions.
 
 ## Folia region
 
