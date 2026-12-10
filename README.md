@@ -26,7 +26,7 @@ Refer to README.md in per dir to view detail.
 **BELOW THIS LINE IS EXPERIMENTAL, PROVIDE AS IS, USE BY YOUR OWN RISK**
 
 - nagle: kite.kts script nagle, enable tcp nagle on paper/folia, for test, or may be useful for weak network players, **need to work with sysctl config**
-- folianice: plgin FoliaNice, CFS with priority, java agent use with folia EDF, allow to set different priority of regions.
+- folianice: plugin FoliaNice, CFS with priority, java agent use with folia EDF, allow to set different priority of regions.
 
 ## Folia region
 
