@@ -21,7 +21,7 @@ Refer to README.md in per dir to view detail.
 - worldsinv: plugin worldsinv, complete new from folia 26.2 own by us, no old code from legacy upstream, allow you to split inventory/gamemode/spawnpoint by world group
 - sysctl: a sysctl config, to allow player connect to server in weak network 
 - poolprewarm: plugin PoolPrewarm, allow you to create PaperAsync* and other threads when server start, **use with threadaffinity**
-- ntpd: pluin ntpd, sync daytime to client every interval to avoid cli
+- ntpd: pluin ntpd, sync daytime to client every interval to avoid datime displaysplit
 
 **BELOW THIS LINE IS EXPERIMENTAL, PROVIDE AS IS, USE BY YOUR OWN RISK**
 
