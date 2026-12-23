@@ -31,6 +31,8 @@ Spawn point scope: group+world_namespace
 
 1.0.3: Fix worldsinv-state-writer thread, let it start when server start, to get affinity. Use EntityAddToWorldEvent to detect player teleport cross world.
 
+1.0.3: Remove most of poll and useless listener such as move, only trace final state
+
 
 ## Command
 
