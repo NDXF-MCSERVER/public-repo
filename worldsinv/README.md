@@ -80,6 +80,20 @@ Notice:`default_group_per_world` `auto_add_to_default`  can not be true same tim
 `gamemode_override` Global gamemode override switch(only global true and group true will enable this group gamemode override)
 
 
+## Placeholder API
+
+`%worldsinv_bypass%` - Return player's bypass permission, a interger from 0-7,
+
+ While player have the permission, follow below table, with both permission plus them together.
+
+`worldsinv.bypass.world` = 4
+
+`worldsinv.bypass.gamemode` = 2
+
+`worldsinv.bypass.splitinv` = 1
+
+
+
 ## License
 
 Zero-Clause BSD
