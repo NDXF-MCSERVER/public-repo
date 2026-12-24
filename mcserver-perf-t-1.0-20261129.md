@@ -258,7 +258,7 @@ Description=Minecraft Dedicated CPU Slice
 Before=slices.target
 
 [Slice]
-AllowedCPUs=0-17
+AllowedCPUs=0-7
 ```
 
 Then add this to mcserver.service
