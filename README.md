@@ -22,6 +22,9 @@ Refer to README.md in per dir to view detail.
 - sysctl: a sysctl config, to allow player connect to server in weak network 
 - poolprewarm: plugin PoolPrewarm, allow you to create PaperAsync* and other threads when server start, **use with threadaffinity**
 - ntpd: pluin ntpd, sync daytime to client every interval to avoid datime displaysplit
+- libuhce: plugin libuhce, Universal Hierarchical Configuration Editor (command line) lib for Minecraft plugins
+- terminal: plugin terminal, a small tool to let you paste and execute multiple command to game at once.(Usually useful for paste AI generated buildings)
+
 
 **BELOW THIS LINE IS EXPERIMENTAL, PROVIDE AS IS, USE BY YOUR OWN RISK**
 
